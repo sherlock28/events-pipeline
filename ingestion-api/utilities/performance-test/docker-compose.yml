@@ -1,0 +1,15 @@
+services:
+  k6:
+    image: grafana/k6:latest
+    container_name: k6
+    volumes:
+      - ./load-test.js:/load-test.js
+    environment:
+      - API_URL=http://api:5000
+    command: run /load-test.js
+    networks:
+      - events-net
+
+networks:
+  events-net:
+    external: true

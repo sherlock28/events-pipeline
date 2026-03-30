@@ -1,0 +1,125 @@
+networks:
+  events-net:
+    external: true
+
+volumes:
+  redpanda_data:
+  timescale_data:
+  pgadmin_data:
+  portainer_data:
+
+services:
+  redpanda:
+    image: redpandadata/redpanda:latest
+    container_name: redpanda
+    command:
+      - redpanda
+      - start
+      - --overprovisioned=false
+      - --smp=1
+      - --memory=1G
+      - --reserve-memory=0M
+      - --node-id=0
+      - --check=false
+      - --set redpanda.enable_transactions=true
+      - --set redpanda.enable_idempotence=true
+      - --advertise-kafka-addr=redpanda:9092
+      - --kafka-addr=0.0.0.0:9092
+    ports:
+      - "9092:9092"
+      - "9644:9644"
+    networks:
+      - events-net
+    volumes:
+      - redpanda_data:/var/lib/redpanda/data
+
+  timescaledb:
+    image: timescale/timescaledb:latest-pg16
+    container_name: timescaledb
+    environment:
+      - POSTGRES_PASSWORD=admin
+      - POSTGRES_USER=admin
+      - POSTGRES_DB=EventsDB
+    ports:
+      - "5432:5432"
+    volumes:
+      - timescale_data:/var/lib/postgresql/data
+      - ./db:/docker-entrypoint-initdb.d
+    networks:
+      - events-net
+
+  api:
+    build: 
+      context: ./ingestion-api
+      target: final
+    container_name: ingestion-api
+    depends_on:
+      - redpanda
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - KAFKA_BOOTSTRAP=redpanda:9092
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./ingestion-api/src/Ingestion.Api/appsettings.json:/app/appsettings.json
+    networks:
+      - events-net
+
+  worker:
+    build: 
+      context: ./ingestion-worker
+      target: final
+    container_name: ingestion-worker
+    depends_on:
+      - redpanda
+      - timescaledb
+    environment:
+      - KAFKA_BOOTSTRAP=redpanda:9092
+      - POSTGRES_CONNECTION=Host=timescaledb;Username=admin;Password=admin;Database=EventsDB
+    volumes:
+      - ./ingestion-worker/src/Ingestion.Worker/appsettings.json:/app/appsettings.json
+    networks:
+      - events-net
+
+  pgadmin:
+    image: dpage/pgadmin4:9.9
+    restart: always
+    ports:
+      - 8080:80
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@admin.com
+      PGADMIN_DEFAULT_PASSWORD: admin
+      PGADMIN_CONFIG_SERVER_MODE: "False"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+    depends_on:
+      - timescaledb
+    networks:
+      - events-net
+
+  portainer:
+    image: portainer/portainer-ce:latest
+    container_name: portainer
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - 9000:9000
+      - 9443:9443
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - portainer_data:/data
+    networks:
+      - events-net
+
+  dozzle:
+    image: amir20/dozzle:latest
+    container_name: dozzle
+    restart: unless-stopped
+    ports:
+      - 8082:8080
+    environment:
+      - DOCKER_HOST=tcp://host.docker.internal:2375
+    networks:
+      - events-net
